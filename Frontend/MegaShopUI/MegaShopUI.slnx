@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/Solution Items/">
+    <File Path="Directory.Packages.props" />
+  </Folder>
+  <Project Path="MegaShopUI.Android/MegaShopUI.Android.csproj" />
+  <Project Path="MegaShopUI.Browser/MegaShopUI.Browser.csproj" />
+  <Project Path="MegaShopUI.Desktop/MegaShopUI.Desktop.csproj" />
+  <Project Path="MegaShopUI.iOS/MegaShopUI.iOS.csproj" />
+  <Project Path="MegaShopUI/MegaShopUI.csproj" />
+</Solution>
