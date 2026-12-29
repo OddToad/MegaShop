@@ -17,7 +17,7 @@
 ### Допущения для V1
 
 - **Одна карточка каталога = одна конкретная физическая вещь.** Например, одна куртка или одна сумка. Количество такой вещи равно 1.
-- Город обозначает **местонахождение вещи**, а не город доставки. Доставка в пользовательском сценарии не описана.
+- Город обозначает **местонахождение вещи**, а не город доставки. В схеме БД вещь ссылается на `warehouse_id`, а город склада/пункта выдачи хранится в `warehouses.city_id`; отдельного `city_id` в таблице `items` нет. Доставка в пользовательском сценарии V1 не описана.
 - Продавец самостоятельно создаёт и редактирует карточки своих вещей. Отдельная роль сотрудника магазина и рабочее место персонала не предусматриваются.
 - Категории (одежда, обувь, сумки, аксессуары и т. п.) и города отображаются как выпадающие списки. Значения хранятся в справочниках БД, а не в enum приложения.
 - Вещи могут отличаться состоянием, размером, цветом и брендом. Для этого в карточке предусмотрены соответствующие атрибуты.
@@ -31,9 +31,9 @@
 ## 1.3. Архитектурные принципы
 
 - С самого начала используются отдельные микросервисы и отдельные контейнеры.
-- Каждый сервис владеет своими данными. Прямое чтение таблиц другого сервиса запрещено. Данные карточки и доступности вещи принадлежат одному Catalog Service и хранятся в `catalog_db`.
-- Все базы данных сервисов размещаются в одном экземпляре PostgreSQL, запущенном в одном Docker-контейнере. Для каждого сервиса сохраняются отдельная логическая БД и отдельная учётная запись; контейнер и данные СУБД общие.
-- HTTP используется для запросов, где нужен немедленный ответ; RabbitMQ — для событий бизнес-процессов.
+- Каждый сервис владеет своими данными. Прямое чтение таблиц другого сервиса запрещено. Данные карточки и доступности вещи принадлежат одному Catalog Service и хранятся в `catalog_db`; состояние вещи хранится непосредственно в записи `items`.
+- Все пять прикладных баз данных (`identity_db`, `auction_db`, `catalog_db`, `order_db`, `payment_db`) размещаются в одном экземпляре PostgreSQL, запущенном в одном Docker-контейнере. Для каждого сервиса сохраняются отдельная логическая БД и отдельная учётная запись; контейнер и данные СУБД общие. `auction_db` относится к целевой архитектуре и не входит в V1.
+- HTTP используется для запросов, где нужен немедленный ответ; RabbitMQ — для событий бизнес-процессов. Межбазовые ссылки, показанные в схеме БД, являются логическими и не обеспечиваются внешними ключами PostgreSQL; сервисы разрешают их через API, а не прямым чтением чужих таблиц.
 - Уникальная вещь резервируется **при оформлении заказа**, а не при добавлении в корзину.
 - Цена и доступность перепроверяются при оформлении заказа.
 - Платёж считается успешным только после изменения статуса на сервере Payment Service.
@@ -167,21 +167,21 @@ public partial class SearchViewModel : ObservableObject
 | MySQL | **+** Распространённость, простое развёртывание, хорош для CRUD. **−** Для отдельных сложных поисковых запросов может потребоваться больше настройки. |
 | Microsoft SQL Server Express | **+** Хорошая интеграция с .NET и Entity Framework Core, знакомые инструменты администрирования. **−** Есть ограничения по ресурсам и размеру базы данных. |
 
-**Роль:** постоянное хранение данных микросервисов. Логические базы: `identity_db`, `catalog_db`, `order_db`, `payment_db`. Все они работают внутри одного экземпляра PostgreSQL в одном Docker-контейнере; отдельные контейнеры PostgreSQL для сервисов не создаются. При этом у каждого сервиса остаются собственная БД и отдельная учётная запись с правами только на свою БД.  
+**Роль:** постоянное хранение данных микросервисов. Логические базы по схеме: `identity_db`, `auction_db`, `catalog_db`, `order_db`, `payment_db`. Все они работают внутри одного экземпляра PostgreSQL в одном Docker-контейнере; отдельные контейнеры PostgreSQL для сервисов не создаются. `auction_db` относится к целевой архитектуре, поскольку таблицы `auctions` и `bids` помечены в схеме БД как целевые (не V1). У каждого сервиса остаются собственная БД и отдельная учётная запись с правами только на свою БД. Хранилище самого Keycloak в этой схеме пяти прикладных баз не показано и определяется отдельно.  
 **Выбор V1:** один контейнер PostgreSQL, несколько изолированных логических БД.
 
 ### Контейнеризация PostgreSQL
 
-В Docker Compose описывается один сервис `postgres` на официальном образе PostgreSQL. Внутри одного процесса PostgreSQL создаются четыре логические базы данных: `identity_db`, `catalog_db`, `order_db` и `payment_db`. Инициализацию выполняет SQL-скрипт, подключённый в `/docker-entrypoint-initdb.d/`; он создаёт базы и отдельных пользователей сервисов, назначая каждому права только на соответствующую базу.
+В Docker Compose описывается один сервис `postgres` на официальном образе PostgreSQL. Внутри одного процесса PostgreSQL создаются пять логических баз данных: `identity_db`, `auction_db`, `catalog_db`, `order_db` и `payment_db`. Инициализацию выполняет SQL-скрипт, подключённый в `/docker-entrypoint-initdb.d/`; он создаёт базы и отдельных пользователей сервисов, назначая каждому права только на соответствующую базу. `auction_db` создаётся для целевого Auction Service и не требуется для V1. База данных Keycloak не входит в эти пять прикладных БД.
 
 - **Один контейнер — один экземпляр PostgreSQL:** все сервисы подключаются к одному hostname Compose, например `postgres`, но используют разные имена БД и учётные данные.
-- **Изоляция на уровне БД и ролей:** Identity подключается к `identity_db`, Catalog — к `catalog_db`, Order — к `order_db`, Payment — к `payment_db`. Сервисам не выдаются общие административные учётные данные PostgreSQL.
+- **Изоляция на уровне БД и ролей:** Identity/Profile Service подключается к `identity_db`, Catalog — к `catalog_db`, Order — к `order_db`, Payment — к `payment_db`, Auction — к `auction_db` в целевой архитектуре. Сервисам не выдаются общие административные учётные данные PostgreSQL.
 - **Постоянство данных:** каталог данных PostgreSQL подключается к именованному Docker volume, например `postgres_data:/var/lib/postgresql/data`. Пересоздание контейнера не должно удалять этот volume.
 - **Миграции:** каждый сервис запускает собственные EF Core migrations только для своей БД. Миграции не должны выполняться общей административной учётной записью приложения.
 - **Секреты:** пароли пользователей БД передаются через переменные окружения или Docker secrets; реальные пароли не хранятся в репозитории.
-- **Резервное копирование:** резервная копия снимается с экземпляра PostgreSQL и должна включать все четыре базы. Восстановление проверяется отдельно; для логических дампов можно использовать `pg_dump` для каждой БД либо `pg_dumpall` с учётом политики хранения ролей.
+- **Резервное копирование:** резервная копия снимается с экземпляра PostgreSQL и должна включать все пять прикладных баз. Восстановление проверяется отдельно; для логических дампов можно использовать `pg_dump` для каждой БД либо `pg_dumpall` с учётом политики хранения ролей.
 
-Важно: общий контейнер PostgreSQL упрощает локальный запуск и обслуживание инфраструктуры, но не отменяет логическое разделение данных. Сервисы по-прежнему не читают и не изменяют таблицы друг друга напрямую. Общий контейнер также означает общий ресурсный и отказный домен: остановка или нехватка ресурсов PostgreSQL затронет все четыре сервиса.
+Важно: общий контейнер PostgreSQL упрощает локальный запуск и обслуживание инфраструктуры, но не отменяет логическое разделение данных. Сервисы по-прежнему не читают и не изменяют таблицы друг друга напрямую. Общий контейнер также означает общий ресурсный и отказный домен: остановка или нехватка ресурсов PostgreSQL затронет все прикладные базы и использующие их сервисы.
 
 ## 2.5. Корзина и кэш
 
@@ -232,7 +232,7 @@ public partial class SearchViewModel : ObservableObject
 | Ocelot | **+** Специализированный API Gateway для .NET microservices, маршрутизация и агрегация. **−** Дополнительная библиотека и собственная конфигурация. |
 | Nginx | **+** Производительный reverse proxy, TLS и маршрутизация HTTP. **−** Не предоставляет прикладную агрегацию API и требует отдельной настройки политик. |
 
-**Роль:** единая точка входа, маршрутизация, проверка JWT, rate limiting и передача `correlation_id`.  
+**Роль:** единая точка входа, маршрутизация, проверка JWT, выданного Keycloak (подпись, issuer, audience и claims/roles), rate limiting и передача `correlation_id`. Для проверки подписи Gateway использует OIDC metadata/JWKS Keycloak.  
 **Выбор V1:** YARP.
 
 ## 2.9. Аутентификация и авторизация
@@ -241,12 +241,12 @@ public partial class SearchViewModel : ObservableObject
 
 | Технология | Плюсы и минусы |
 |---|---|
-| **✓ ASP.NET Core Identity** | **+** Интеграция с .NET, управление пользователями и паролями, меньше инфраструктуры. **−** Часть функций отдельного Identity Provider нужно поддерживать самостоятельно. |
-| Keycloak | **+** OIDC/OAuth 2.0, роли, SSO и отдельный сервер авторизации. **−** Дополнительный сервис и администрирование. |
+| **✓ Keycloak** | **+** Отдельный Identity Provider с поддержкой OpenID Connect/OAuth 2.0, централизованным управлением пользователями, ролями, SSO и выпуском токенов. **−** Требует отдельного сервиса, настройки realm/client и сопровождения хранилища Keycloak. |
+| ASP.NET Core Identity | **+** Интеграция с .NET, управление пользователями и паролями внутри приложения. **−** Не заменяет полноценный внешний Identity Provider без дополнительной реализации протоколов и инфраструктуры. |
 | OpenIddict + ASP.NET Core Identity | **+** Реализация OpenID Connect/OAuth 2.0 в экосистеме .NET, контроль над конфигурацией. **−** Требует самостоятельной настройки и сопровождения сервера авторизации. |
 
-**Роль:** Identity Service отвечает за регистрацию, вход и выдачу JWT. Gateway проверяет токен; бизнес-сервисы получают `userId` из проверенного контекста.  
-**Выбор V1:** ASP.NET Core Identity внутри Identity Service.
+**Роль:** Keycloak является Identity Provider: выполняет вход, управляет учётными данными и ролями и выдаёт OIDC/JWT-токены. Клиент использует Authorization Code Flow с PKCE. API Gateway и бизнес-сервисы проверяют подпись, issuer и audience токена по OIDC metadata/JWKS Keycloak; авторизационные решения принимаются по проверенным claims/roles. Identity Service сохраняется для данных профиля приложения в `identity_db`, но не проверяет пароли и не выпускает токены.  
+**Выбор V1:** Keycloak. Хранилище Keycloak и его развёртывание конфигурируются отдельно; они не описаны в приложенной схеме пяти прикладных баз.
 
 ## 2.10. Имитация платёжного процесса
 
@@ -328,25 +328,29 @@ public partial class SearchViewModel : ObservableObject
 | Сервис | Ответственность | Хранилище |
 |---|---|---|
 | API Gateway | Единая точка входа, маршрутизация, проверка JWT, rate limiting | Нет |
-| Identity Service | Регистрация, вход, пользователи, JWT | `identity_db` |
-| **Catalog Service** | Карточки вещей, категории, города, поиск, фотографии, доступность, резервы и состояние продажи | `catalog_db` + локальный каталог фотографий |
+| Keycloak | Вход, управление учётными записями и ролями, выдача OIDC/JWT-токенов | Собственное хранилище Keycloak (в схеме прикладных БД не показано) |
+| Identity Service | Профиль пользователя и прикладные атрибуты | `identity_db` |
+| **Catalog Service** | Карточки вещей, категории, города, поиск, события и фотографии, доступность и резервы | `catalog_db` + локальный каталог фотографий |
 | Basket Service | Состав корзины и операции с ней | Valkey |
-| Order Service | Создание заказа, фиксация цены и состава, статусы, история и возвраты | `order_db` |
-| Payment Service | Имитация платежей и возвратов средств | `payment_db` |
+| Order Service | Заказы, позиции, справочник складов/пунктов выдачи; в целевой архитектуре — возвраты, отправления и сроки доставки | `order_db` |
+| Payment Service | Имитация платежей; в целевой архитектуре — операции возврата средств | `payment_db` |
+| Auction Service (целевая архитектура, не V1) | Аукционы и ставки | `auction_db` |
 
-**Граница Catalog Service:** отдельного StockService нет. Catalog Service является единственным владельцем карточки вещи и её состояния доступности. В одной БД `catalog_db` находятся карточка и запись состояния вещи; операции публикации, проверки доступности, резервирования, освобождения резерва и перевода в `Sold` реализованы внутри одного сервиса. Это устраняет межсервисную синхронизацию каталога и склада.
+**Граница Catalog Service:** отдельного StockService нет. Catalog Service является единственным владельцем карточки вещи и её состояния доступности. Поля `status`, `reserved_by_order_id` и `reserved_until` находятся непосредственно в таблице `items` базы `catalog_db`; отдельной таблицы `item_stock` в схеме БД нет. Операции публикации, проверки доступности, резервирования, освобождения резерва и перевода в `Sold` реализованы внутри одного сервиса. Справочник `warehouses` принадлежит Order Service; Catalog хранит только ссылку `warehouse_id` и не читает `order_db` напрямую.
 
 ## 3.2. API Gateway
 
-**Ответственность:** единая точка входа для Avalonia UI, маршрутизация, проверка JWT, rate limiting и передача `correlation_id`. Gateway не реализует правила каталога, резервирования и оплаты.
+**Ответственность:** единая точка входа для Avalonia UI и HTTP-клиентов, маршрутизация, проверка JWT, выданного Keycloak, rate limiting и передача `correlation_id`. Gateway получает OIDC metadata/JWKS Keycloak для проверки токена и не реализует правила каталога, резервирования и оплаты.
 
 ## 3.3. Identity Service
 
-**Ответственность:** регистрация и вход, хранение учётных записей, выдача JWT, базовый профиль.
+**Ответственность:** хранение прикладного профиля и атрибутов пользователя. Регистрация/вход, проверка пароля и выпуск JWT выполняются Keycloak; Identity Service не выступает отдельным Identity Provider.
 
-Модель: `users (id, email, password_hash, name, created_at)`.
+Модель из схемы БД: `AspNetUsers (id, email, password_hash, security_stamp, concurrency_stamp, name, is_admin, city_id, created_at)`. Физическое имя таблицы — `AspNetUsers`. Поля `password_hash`, `security_stamp` и `concurrency_stamp` присутствуют в переданной схеме, но при выбранном Keycloak не используются приложением для аутентификации. `is_admin` не должен подменять роли/claims из проверенного токена Keycloak.
 
-Для публикации вещей и оформления заказов пользователь должен быть авторизован. Basket Service использует `userId` из проверенного JWT.
+**Несогласованность, требующая отдельного решения по схеме БД:** таблица `AspNetUsers` описывает модель ASP.NET Identity, но в ней не показано отдельное поле для связи внутреннего `id` с `sub` пользователя Keycloak. Правило сопоставления Keycloak `sub` с внутренним идентификатором пользователя необходимо определить до реализации; новое поле здесь не добавляется, поскольку его нет в переданной схеме БД.
+
+Для публикации вещей и оформления заказов пользователь должен быть авторизован. Basket Service и остальные бизнес-сервисы используют идентификатор пользователя из проверенного JWT/согласованного с ним внутреннего контекста, а не из тела запроса.
 
 ## 3.4. Catalog Service
 
@@ -354,18 +358,19 @@ public partial class SearchViewModel : ObservableObject
 
 API продавца: `POST /api/seller/items`, `PUT /api/seller/items/{itemId}`, `GET /api/seller/items`, `POST /api/seller/items/{itemId}/publish`. Все операции проверяют, что карточка принадлежит текущему продавцу.
 
-Модели:
-- `items (id, seller_id, name, description, category_id, city_id, price, price_version, condition, brand, size, color, attributes, is_published, created_at, updated_at)`;
-- `item_stock (item_id, status, reserved_by_order_id, reserved_until, updated_at)`;
-- `categories (id, name, is_active)`;
+Модели по схеме БД:
+- `items (id, seller_id, name, description, category_id, price, currency, price_version, condition, brand, size, color, attributes, is_published, status, reserved_by_order_id, reserved_until, warehouse_id, search_vector, created_at, updated_at)`;
+- `categories (id, parent_id, name, is_active)`;
 - `cities (id, name, is_active)`;
-- `item_images (id, item_id, relative_path, mime_type, file_size, sort_order)`.
+- `event_types (id, code, name, is_public)` — целевая архитектура, не V1;
+- `item_events (id, item_id, event_type_id, occurred_at, actor_user_id, counterparty_user_id, counterparty_city, amount, old_value, new_value, payload, price_version)` — целевая архитектура, не V1;
+- `item_images (id, item_id, relative_path, mime_type, file_size, sort_order, created_at)` — целевая архитектура, не V1.
 
-`condition` описывает физическое состояние вещи (например, новое, хорошее, удовлетворительное). `attributes` хранит дополнительные характеристики категории в JSONB, если общий набор колонок не подходит. Catalog Service является источником истины для карточки, цены, доступности и резерва. `item_stock` находится в той же `catalog_db`, что и `items`; изменение публикации/доступности и резервирование выполняются в транзакциях Catalog Service.
+`condition` описывает физическое состояние вещи (например, новое, хорошее, удовлетворительное). `attributes` хранит дополнительные характеристики категории в JSONB, если общий набор колонок не подходит. `search_vector` — поле PostgreSQL `tsvector` для полнотекстового поиска. Catalog Service является источником истины для карточки, цены, доступности и резерва: `status`, `reserved_by_order_id` и `reserved_until` — поля одной записи `items`; отдельной таблицы `item_stock` в схеме нет. `warehouse_id` ссылается на справочник `warehouses` в `order_db` межбазовой логической связью без внешнего ключа PostgreSQL. Для поиска по городу Catalog должен получать соответствующие `warehouse_id` через API владельца справочника (Order Service), не читая `order_db` напрямую. Отдельное поле `city_id` в `items` схемой не предусмотрено.
 
-Публикация и доступность — разные характеристики. `is_published` определяет, показывается ли объявление в публичном каталоге; `item_stock.status` определяет состояние физической вещи. Купить можно только опубликованную вещь со статусом `Available`. Скрытие объявления не снимает уже существующий резерв. Для упрощения редактирование карточки разрешено в состояниях `Available`; при `Reserved`, `Sold` и `Returned` редактирование карточки блокируется. После продажи или возврата объявление снимается с публикации.
+Публикация и доступность — разные характеристики. `is_published` определяет, показывается ли объявление в публичном каталоге; `items.status` определяет состояние физической вещи. Купить можно только опубликованную вещь со статусом `Available`. Скрытие объявления не снимает уже существующий резерв. Для упрощения редактирование карточки разрешено в состояниях `Available`; при `Reserved`, `Sold` и `Returned` редактирование карточки блокируется. После продажи или возврата объявление снимается с публикации.
 
-Состояние доступности возвращается вместе с карточкой. Отдельное событие `ItemAvailabilityChanged` между сервисами не требуется, поскольку каталог и состояние вещи принадлежат одному сервису. При добавлении в корзину и оформлении заказа доступность проверяется через внутренний API Catalog Service. Продавец не может оформить заказ на собственную вещь: Order Service сравнивает `seller_id` каждой позиции с `userId` покупателя из JWT и отклоняет такой заказ.
+Состояние доступности возвращается вместе с карточкой и берётся из `items.status`. Отдельное событие `ItemAvailabilityChanged` между сервисами не требуется, поскольку каталог и состояние вещи принадлежат одному сервису. При добавлении в корзину и оформлении заказа доступность проверяется через внутренний API Catalog Service. Продавец не может оформить заказ на собственную вещь: Order Service сравнивает `seller_id` каждой позиции с идентификатором покупателя из проверенного JWT и отклоняет такой заказ.
 
 Для возврата карточка не возвращается в `Available`: Catalog Service снимает её с публикации и переводит запись в конечное состояние `Returned`. Запись физически не удаляется из БД, чтобы сохранить историю заказа и связи; покупателям она больше не показывается и повторно опубликовать её нельзя. Если продавец хочет снова выставить эту вещь, он создаёт новое объявление.
 
@@ -389,7 +394,7 @@ API продавца: `POST /api/seller/items`, `PUT /api/seller/items/{itemId}`
 
 **Ответственность:** проверка доступности, атомарное резервирование, освобождение резерва, перевод вещи в проданное состояние и контроль истечения резерва. Физическая приёмка, инвентаризация склада, перемещение между складами и операции персонала не входят в систему.
 
-Модель: `item_stock (item_id, status, reserved_by_order_id, reserved_until, updated_at)` в `catalog_db`.
+Модель: поля `status`, `reserved_by_order_id`, `reserved_until` и `updated_at` в таблице `items` базы `catalog_db`. Отдельной таблицы `item_stock` в схеме БД нет.
 
 Статусы:
 - `Available` — опубликованная вещь доступна к покупке;
@@ -414,14 +419,17 @@ API продавца: `POST /api/seller/items`, `PUT /api/seller/items/{itemId}`
 
 ## 3.7. Order Service
 
-**Ответственность:** получение состава корзины, запрос актуальных цен из Catalog, создание заказа, инициирование резерва и оплаты, хранение статуса заказа, истории покупок и продаж, а также простая автоматическая обработка возвратов. Возврат оформляется без комиссии: покупатель указывает причину, система возвращает полную сумму оплаченной позиции в рамках установленного срока.
+**Ответственность:** получение состава корзины, запрос актуальных цен из Catalog, создание заказа, инициирование резерва и оплаты, хранение статуса заказа и истории покупок/продаж, а также владение справочником складов и пунктов выдачи. В целевой архитектуре Order Service также хранит возвраты, отправления и нормативные сроки доставки; возврат оформляется без комиссии: покупатель указывает причину, система возвращает полную сумму оплаченной позиции в рамках установленного срока.
 
-Модели:
-- `orders (id, user_id, status, total_amount, currency, created_at, updated_at)`;
-- `order_items (id, order_id, item_id, seller_id, item_name, unit_price, condition_snapshot)`;
-- `returns (id, order_id, order_item_id, buyer_id, reason_code, comment, refund_amount, status, created_at, completed_at)`.
+Модели по схеме БД:
+- `orders (id, user_id, source, status, total_amount, currency, payment_id, shipment_id, created_at, updated_at)`;
+- `order_items (id, order_id, item_id, seller_id, item_name, condition_snapshot, unit_price, price_version, created_at)`;
+- `warehouses (id, name, city_id, address, is_active)` — справочник складов/пунктов выдачи и местонахождения вещей;
+- `returns (id, order_item_id, order_id, buyer_id, warehouse_id, reason_code, comment, refund_amount, status, created_at, completed_at)` — целевая архитектура, не V1;
+- `shipments (id, order_id, order_item_id, warehouse_id, to_warehouse_id, days, status, shipped_at, delivered_at, eta_at, created_at)` — целевая архитектура, не V1;
+- `delivery_days (from_warehouse_id, to_warehouse_id, days)` — целевая архитектура, не V1; первичный ключ составной (`from_warehouse_id`, `to_warehouse_id`).
 
-Для каждой вещи количество равно 1. В заказе сохраняется снимок названия, состояния и цены.
+Для каждой вещи количество равно 1. В заказе сохраняется снимок названия, состояния, цены и версии цены. Поля `payment_id` и `shipment_id` в `orders`, а также ссылки на пользователя, вещь, продавца и склады отражают межтабличные/межбазовые связи схемы; межбазовые ссылки не являются внешними ключами PostgreSQL. Фактическая доставка и логистика не входят в V1; таблицы `shipments` и `delivery_days` помечены в схеме как целевые.
 
 Статусы заказа: `ReservationPending`, `PaymentPending`, `SaleConfirmationPending`, `Paid`, `PaymentFailed`, `Cancelled`, `ReservationExpired`, `RefundRequired`, `Refunded`, `PartiallyRefunded`. Статусы возврата: `Requested`, `RefundPending`, `Completed`, `Failed`.
 
@@ -431,11 +439,21 @@ Order Service — координатор процесса оформления �
 
 **Ответственность:** максимально простая имитация оплаты и возврата средств. Сервис не интегрируется с банком или внешним платёжным провайдером, не хранит данные карт, не рассчитывает комиссию маркетплейса и не ведёт выплаты продавцам.
 
-Модели:
+Модели по схеме БД:
 - `payments (id, order_id, amount, currency, status, refunded_amount, mock_transaction_id, created_at, updated_at)`;
-- `payment_refunds (id, payment_id, order_id, return_id nullable, amount, status, idempotency_key, created_at, updated_at)`. Для возврата из-за невозможности подтвердить продажу `return_id` не заполняется.
+- `payment_refunds (id, payment_id, order_id, return_id nullable, amount, status, idempotency_key, created_at, updated_at)` — целевая архитектура, не V1. Для возврата из-за невозможности подтвердить продажу `return_id` не заполняется.
 
 Статусы платежа: `Pending`, `Succeeded`, `Failed`, `Refunded`, `PartiallyRefunded`. Создание платежа идемпотентно. Каждая операция возврата имеет отдельную запись и уникальный `idempotency_key`; для одного `return_id` допускается не более одной успешной операции возврата. API: `POST /api/payments`, `GET /api/payments/{paymentId}`, `POST /api/payments/{paymentId}/mock-result`, `POST /api/payments/{paymentId}/refund`. Тестовый endpoint позволяет явно имитировать успех или отказ. При возврате сервис проверяет, что суммарная возвращённая сумма не превышает исходную сумму платежа.
+
+## 3.9. Auction Service (целевая архитектура, не V1)
+
+**Ответственность:** хранение аукционов и ставок. Обе таблицы помечены в схеме БД как целевые и не входят в первую версию.
+
+Модели в `auction_db`:
+- `auctions (id, item_id, seller_id, status, start_price, bid_step, current_amount, bids_count, version, winner_bid_id, winner_user_id, started_at, ends_at, finished_at)`;
+- `bids (id, auction_id, bidder_id, amount, created_at)`.
+
+Ссылки на вещь и пользователей являются межбазовыми логическими ссылками; Auction Service не читает `catalog_db` или `identity_db` напрямую. Правила проведения аукциона и API в переданной схеме БД не описаны и здесь не детализируются.
 
 ---
 
@@ -492,7 +510,7 @@ GET /api/catalog/items?cityId=1&categoryId=5&query=куртка&page=1&pageSize=
 
 - Город и категория — справочники Catalog Service, а не enum в коде.
 - Поиск сочетает `cityId`, `categoryId` и `query`, поддерживает пагинацию.
-- Catalog Service хранит карточку, цену и состояние доступности в одной БД.
+- Catalog Service хранит карточку, цену и состояние доступности в одной записи `items` базы `catalog_db`.
 - Проекция может обновляться с задержкой. Поэтому результат поиска не гарантирует, что вещь ещё доступна в момент покупки.
 
 **Критерий приёмки:** изменение фильтров обновляет выдачу; результат содержит фото, цену, состояние и город.
@@ -738,6 +756,7 @@ Mock endpoint доступен только в локальной/тестово
 - Basket → Catalog Service (предварительная проверка доступности);
 - Order → Basket (получение состава);
 - Order → Catalog (получение актуальных цен и карточек).
+- Catalog → Order (получение соответствий `cityId` и `warehouse_id` через API справочника складов/пунктов выдачи; прямое чтение `order_db` запрещено).
 
 Для HTTP-вызовов задаются timeout. Retry применяется только к безопасным идемпотентным операциям.
 
@@ -767,7 +786,7 @@ Mock endpoint доступен только в локальной/тестово
 
 ## 6.1. Transactional Outbox
 
-Order, Payment и Catalog Service используют Outbox при публикации событий. В одной транзакции сохраняются бизнес-изменение и запись `outbox_events`. Фоновый Outbox Relay публикует событие в RabbitMQ и помечает запись отправленной.
+Order, Payment и Catalog Service используют Outbox при публикации событий. В одной транзакции сохраняются бизнес-изменение и запись `outbox_events`. Фоновый Outbox Relay публикует событие в RabbitMQ и помечает запись отправленной. По схеме БД таблицы `outbox_events` и `processed_messages` относятся к целевой архитектуре (не V1) и предусматриваются в базах `catalog_db`, `order_db` и `payment_db`.
 
 Таблица: `outbox_events (id, event_type, payload, created_at, published_at)`.
 
@@ -815,83 +834,93 @@ Order Service координирует процесс оформления:
 
 ```mermaid
 flowchart TB
-    USER[Покупатель / продавец]
-    TESTER[Разработчик / тестировщик]
-    UI[Avalonia UI — браузерный клиент (WebAssembly)]
-    HTTP[Swagger UI / Postman / curl (ручные HTTP-запросы первой версии)]
-    GW[YARP API Gateway]
+    USER["Покупатель / продавец"]
+    TESTER["Разработчик / тестировщик"]
+    UI["Avalonia UI — браузерный клиент (WebAssembly)"]
+    HTTP["Swagger UI / Postman / curl — ручные HTTP-запросы V1"]
+    GW["YARP API Gateway"]
+    KC["Keycloak — Identity Provider"]
 
-    ID[Identity Service]
-    CAT[Catalog Service (карточка, доступность, резерв)]
-    BAS[Basket Service]
-    ORD[Order Service]
-    PAY[Payment Service (Mock Payment)]
+    ID["Identity Service — профиль пользователя"]
+    CAT["Catalog Service — карточка и состояние вещи"]
+    BAS["Basket Service"]
+    ORD["Order Service — заказы и склады"]
+    PAY["Payment Service — Mock Payment"]
+    AUCTION["Auction Service — целевой, не V1"]
 
-    subgraph PG[Один Docker-контейнер PostgreSQL]
-      IDDB[(identity_db)]
-      CATDB[(catalog_db)]
-      ORDDB[(order_db)]
-      PAYDB[(payment_db)]
+    subgraph PG["Один Docker-контейнер PostgreSQL"]
+      IDDB["identity_db"]
+      AUCTIONDB["auction_db — целевая БД"]
+      CATDB["catalog_db"]
+      ORDDB["order_db"]
+      PAYDB["payment_db"]
     end
-    BASCACHE[(Valkey)]
-    IMAGES[(Локальный каталог файлов на persistent volume)]
-    MQ[(RabbitMQ)]
+    BASCACHE["Valkey"]
+    IMAGES["Локальные файлы фотографий — persistent volume"]
+    MQ["RabbitMQ"]
 
-    USER -->|инициирует действия в интерфейсе| UI
-    TESTER -->|отправляет ручные HTTP-запросы| HTTP
-    UI -->|HTTPS: отправляет пользовательские запросы| GW
-    HTTP -->|HTTP: отправляет запросы к API| GW
+    USER -->|"действия пользователя"| UI
+    TESTER -->|"ручные HTTP-запросы"| HTTP
+    UI -->|"OIDC Authorization Code + PKCE"| KC
+    UI -->|"HTTPS с Bearer JWT"| GW
+    HTTP -->|"HTTP-запросы"| GW
+    GW -.->|"OIDC metadata и JWKS для проверки JWT"| KC
 
-    GW -->|HTTP: перенаправляет запросы Identity| ID
-    GW -->|HTTP: перенаправляет запросы каталога| CAT
-    GW -->|HTTP: перенаправляет запросы корзины| BAS
-    GW -->|HTTP: перенаправляет запросы заказов| ORD
-    GW -->|HTTP: передаёт запрос на имитацию результата платежа| PAY
+    GW -->|"HTTP: профиль пользователя"| ID
+    GW -->|"HTTP: каталог"| CAT
+    GW -->|"HTTP: корзина"| BAS
+    GW -->|"HTTP: заказы"| ORD
+    GW -->|"HTTP: тестовый платёж"| PAY
+    GW -->|"HTTP: аукционы — целевой контур"| AUCTION
 
-    ID -->|SQL-запросы Identity: чтение и запись учётных записей| IDDB
-    CAT -->|SQL-запросы Catalog: чтение и запись карточек, цены, статуса и резерва| CATDB
-    CAT -->|Catalog выполняет файловый ввод-вывод: сохранение и чтение изображений| IMAGES
-    BAS -->|Basket читает и записывает состав корзины с TTL| BASCACHE
-    ORD -->|SQL-запросы Order: чтение и запись заказов и позиций| ORDDB
-    PAY -->|SQL-запросы Payment: чтение и запись тестовых платежей| PAYDB
+    ID -->|"SQL: профиль и атрибуты пользователя"| IDDB
+    AUCTION -->|"SQL: аукционы и ставки"| AUCTIONDB
+    CAT -->|"SQL: вещи, справочники и резервы"| CATDB
+    CAT -->|"файловый ввод-вывод фотографий"| IMAGES
+    BAS -->|"состав корзины и TTL"| BASCACHE
+    ORD -->|"SQL: заказы, позиции и склады"| ORDDB
+    PAY -->|"SQL: платежи и возвраты средств"| PAYDB
 
-    BAS -->|Basket инициирует HTTP-запрос: получить карточку и предварительно проверить доступность| CAT
-    ORD -->|Order инициирует HTTP-запрос: получить актуальную цену и данные вещи| CAT
-    ORD -->|публикует в RabbitMQ команды: ReserveItemsRequested, ReleaseReservationRequested, ConfirmSaleRequested| MQ
-    MQ -->|доставляет Catalog команды резервирования, освобождения и подтверждения продажи| CAT
-    CAT -->|публикует в RabbitMQ события: ItemsReserved, ReservationRejected, ReservationExpired, ItemsMarkedSold, SaleConfirmationRejected| MQ
-    MQ -->|доставляет результаты операций каталога| ORD
+    BAS -->|"HTTP: карточка и доступность"| CAT
+    ORD -->|"HTTP: актуальная цена и данные вещи"| CAT
+    CAT -->|"HTTP: warehouseId для выбранного cityId"| ORD
+    ORD -->|"команды резерва, освобождения и подтверждения продажи"| MQ
+    MQ -->|"команды Catalog"| CAT
+    CAT -->|"события резерва и фиксации продажи"| MQ
+    MQ -->|"результаты операций каталога"| ORD
 
-    ORD -->|публикует в RabbitMQ команду PaymentRequested| MQ
-    MQ -->|доставляет Payment команду создать Mock Payment| PAY
-    PAY -->|публикует в RabbitMQ событие PaymentSucceeded или PaymentFailed| MQ
-    MQ -->|доставляет Order событие результата платежа| ORD
-    ORD -->|публикует событие OrderPaid после ItemsMarkedSold| MQ
-    MQ -->|доставляет Basket событие OrderPaid для очистки корзины после фиксации продажи| BAS
+    ORD -->|"PaymentRequested"| MQ
+    MQ -->|"создать Mock Payment"| PAY
+    PAY -->|"PaymentSucceeded или PaymentFailed"| MQ
+    MQ -->|"результат оплаты"| ORD
+    ORD -->|"OrderPaid после ItemsMarkedSold"| MQ
+    MQ -->|"очистить корзину"| BAS
 
-    subgraph Observability[Логирование и мониторинг]
-      ALLOY[Grafana Alloy]
-      LOKI[Loki]
-      GRAFANA[Grafana]
-      PROM[Prometheus]
-      ALLOY -->|отправляет собранные логи| LOKI
-      GRAFANA -->|LogQL: запрос логов и построение представлений| LOKI
-      GRAFANA -->|PromQL: запрос метрик и построение дашбордов| PROM
+    subgraph Observability["Логирование и мониторинг"]
+      ALLOY["Grafana Alloy"]
+      LOKI["Loki"]
+      GRAFANA["Grafana"]
+      PROM["Prometheus"]
+      ALLOY -->|"логи"| LOKI
+      GRAFANA -->|"LogQL"| LOKI
+      GRAFANA -->|"PromQL"| PROM
     end
 
-    GW -->|Alloy собирает структурированные stdout-логи контейнера| ALLOY
-    ID -->|Alloy собирает структурированные stdout-логи контейнера| ALLOY
-    CAT -->|Alloy собирает структурированные stdout-логи контейнера| ALLOY
-    BAS -->|Alloy собирает структурированные stdout-логи контейнера| ALLOY
-    ORD -->|Alloy собирает структурированные stdout-логи контейнера| ALLOY
-    PAY -->|Alloy собирает структурированные stdout-логи контейнера| ALLOY
+    GW -->|"stdout-логи контейнера"| ALLOY
+    ID -->|"stdout-логи контейнера"| ALLOY
+    CAT -->|"stdout-логи контейнера"| ALLOY
+    BAS -->|"stdout-логи контейнера"| ALLOY
+    ORD -->|"stdout-логи контейнера"| ALLOY
+    PAY -->|"stdout-логи контейнера"| ALLOY
+    AUCTION -->|"stdout-логи контейнера"| ALLOY
 
-    PROM -->|pull: Prometheus опрашивает endpoint метрик Gateway| GW
-    PROM -->|pull: Prometheus опрашивает endpoint метрик Identity| ID
-    PROM -->|pull: Prometheus опрашивает endpoint метрик Catalog| CAT
-    PROM -->|pull: Prometheus опрашивает endpoint метрик Basket| BAS
-    PROM -->|pull: Prometheus опрашивает endpoint метрик Order| ORD
-    PROM -->|pull: Prometheus опрашивает endpoint метрик Payment| PAY
+    PROM -->|"pull: метрики Gateway"| GW
+    PROM -->|"pull: метрики Identity"| ID
+    PROM -->|"pull: метрики Catalog"| CAT
+    PROM -->|"pull: метрики Basket"| BAS
+    PROM -->|"pull: метрики Order"| ORD
+    PROM -->|"pull: метрики Payment"| PAY
+    PROM -->|"pull: метрики Auction"| AUCTION
 ```
 
 ## 8.1. Упрощённая схема взаимодействия сервисов
@@ -900,33 +929,37 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    CLIENT[Браузерный клиент<br/>Avalonia UI] -->|HTTP: пользовательские запросы| GW[API Gateway]
-    GW -->|HTTP| ID[Identity]
-    GW -->|HTTP: каталог| CAT[Catalog]
-    GW -->|HTTP: корзина| BAS[Basket]
-    GW -->|HTTP: оформление и статус заказа| ORD[Order]
-    GW -->|HTTP: тестовый платёж| PAY[Payment]
+    CLIENT["Браузерный клиент — Avalonia UI"] -->|"OIDC Authorization Code + PKCE"| KC["Keycloak"]
+    CLIENT -->|"HTTP с Bearer JWT"| GW["API Gateway"]
+    GW -.->|"проверка JWT по JWKS"| KC
+    GW -->|"HTTP: профиль"| ID["Identity"]
+    GW -->|"HTTP: каталог"| CAT["Catalog"]
+    GW -->|"HTTP: корзина"| BAS["Basket"]
+    GW -->|"HTTP: заказ"| ORD["Order"]
+    GW -->|"HTTP: Mock Payment"| PAY["Payment"]
+    GW -->|"HTTP: аукционы — целевая функция"| AUCTION["Auction — не V1"]
 
-    BAS -->|HTTP: карточка и доступность| CAT
-    ORD -->|HTTP: цена и данные вещи| CAT
-    MQ[(RabbitMQ)]
-    ORD -->|публикует команды: резерв / освобождение / подтверждение продажи| MQ
-    MQ -->|доставляет команды| CAT
-    CAT -->|публикует события: результат резерва / фиксация продажи / отказ| MQ
-    MQ -->|доставляет результаты операций каталога| ORD
-    ORD -->|публикует команду: создать Mock Payment| MQ
-    MQ -->|доставляет запрос платежа| PAY
-    PAY -->|публикует событие: результат оплаты| MQ
-    MQ -->|доставляет результат оплаты| ORD
-    ORD -->|публикует OrderPaid только после ItemsMarkedSold| MQ
-    MQ -->|доставляет Basket команду очистить корзину| BAS
+    BAS -->|"HTTP: карточка и доступность"| CAT
+    ORD -->|"HTTP: цена и данные вещи"| CAT
+    CAT -->|"HTTP: склады по городу"| ORD
+    MQ["RabbitMQ"]
+    ORD -->|"команды резерва и продажи"| MQ
+    MQ -->|"команды"| CAT
+    CAT -->|"события каталога"| MQ
+    MQ -->|"результаты операций"| ORD
+    ORD -->|"PaymentRequested"| MQ
+    MQ -->|"создать Mock Payment"| PAY
+    PAY -->|"результат оплаты"| MQ
+    MQ -->|"результат оплаты"| ORD
+    ORD -->|"OrderPaid после подтверждения продажи"| MQ
+    MQ -->|"очистить корзину"| BAS
 ```
 
 **Ключевой принцип обмена:** Gateway принимает внешние HTTP-запросы и направляет их нужному сервису. Для получения актуальных данных каталога Basket и Order используют HTTP. Команды и результаты длительных шагов оформления заказа передаются через RabbitMQ. Catalog остаётся единственным владельцем состояния вещи и резерва; Order координирует оформление и оплату. Продажа фиксируется только после подтверждения Catalog; событие `OrderPaid` публикуется после `ItemsMarkedSold`.
 
 **Как читать стрелки:** направление показывает, кто инициирует вызов или публикует сообщение, и куда оно направляется. Для синхронных HTTP- и SQL-взаимодействий ответ возвращается инициатору по тому же соединению — отдельная обратная стрелка не рисуется. Для RabbitMQ стрелка от сервиса к брокеру означает публикацию команды или события, а от брокера к сервису — доставку сообщения потребителю. Для метрик стрелка от Prometheus к сервису показывает pull-опрос endpoint метрик; логи, наоборот, отправляются от сервиса через Alloy в Loki.
 
-**Как читать схему:** браузерный клиент Avalonia UI — внешняя точка входа пользователя; он обращается к backend только через API Gateway. Catalog Service — единственный владелец данных о вещи и её доступности. В `catalog_db` хранятся карточка, цена, признак публикации и состояние `Available / Reserved / Sold / Returned`; купить можно только опубликованную вещь в состоянии `Available`. Подтверждение продажи и освобождение резерва выполняются только при совпадении `reserved_by_order_id` с `orderId`. `identity_db`, `catalog_db`, `order_db` и `payment_db` размещены в одном контейнере PostgreSQL, но остаются отдельными логическими базами. Basket и Order не обращаются к `catalog_db` напрямую: они вызывают API Catalog Service или отправляют ему команды через RabbitMQ. Фотографии Catalog Service сохраняет в локальный файловый каталог, а в PostgreSQL хранит метаданные и относительные пути.
+**Как читать схему:** браузерный клиент Avalonia UI получает токен через Keycloak по OIDC Authorization Code + PKCE и обращается к backend с Bearer JWT через API Gateway; Gateway проверяет токен по OIDC metadata/JWKS. Catalog Service — единственный владелец данных о вещи и её доступности. В `catalog_db` хранятся карточка, цена, признак публикации и поле `items.status` со значениями `Available / Reserved / Sold / Returned`; купить можно только опубликованную вещь в состоянии `Available`. Резерв хранится в тех же строках `items` через `reserved_by_order_id` и `reserved_until`. Подтверждение продажи и освобождение резерва выполняются только при совпадении `reserved_by_order_id` с `orderId`. Пять прикладных баз `identity_db`, `auction_db`, `catalog_db`, `order_db` и `payment_db` размещены в одном контейнере PostgreSQL, но остаются отдельными логическими базами; `auction_db` и аукционный сервис относятся к целевой архитектуре. Basket и Order не обращаются к `catalog_db` напрямую: они вызывают API Catalog Service или отправляют ему команды через RabbitMQ. Поле `items.warehouse_id` связано со справочником `warehouses` в `order_db`; для фильтра по городу Catalog получает идентификаторы складов через API Order Service. Фотографии Catalog Service сохраняет в локальный файловый каталог, а в PostgreSQL хранит метаданные и относительные пути. Таблицы `event_types`, `item_events`, `item_images`, `returns`, `shipments`, `delivery_days`, `payment_refunds`, `outbox_events` и `processed_messages` помечены в схеме БД как целевая архитектура, не V1.
 
 **Связь с первой версией:** на первом этапе используются только HTTP-вызовы между Order, Payment и Catalog; RabbitMQ, Basket, Avalonia UI, Valkey и компоненты наблюдаемости не запускаются. Swagger UI, Postman или curl обращаются к API Gateway. Остальная схема показывает целевую архитектуру. Поэтому пометка «целевой выбор» в технологическом разделе не означает, что компонент обязателен для первой версии.
 
@@ -934,14 +967,14 @@ flowchart LR
 
 # 9. План реализации первой версии
 
-В первой версии реализуется только минимальный серверный вертикальный сценарий. Все операции выполняются HTTP-запросами; frontend не создаётся.
+В первой версии реализуется только минимальный серверный вертикальный сценарий. Все операции выполняются HTTP-запросами; frontend не создаётся. Keycloak используется как внешний Identity Provider; Auction Service и его `auction_db` в V1 не запускаются.
 
 ## Этап 0. Минимальная инфраструктура
 
 | ID | Приоритет | Задача | Критерий готовности |
 |---|---|---|---|
-| V1-INF-01 | P0 | Подготовить solution и проекты необходимых backend-сервисов | Есть API Gateway, Identity, Catalog, Order и Payment; Basket и frontend-проекты не создаются |
-| V1-INF-02 | P0 | Подготовить Dockerfile и Docker Compose | Одной командой запускаются только необходимые сервисы и PostgreSQL |
+| V1-INF-01 | P0 | Подготовить solution и проекты необходимых backend-сервисов | Есть API Gateway, интеграция с Keycloak, Identity/Profile, Catalog, Order и Payment; Basket, Auction Service и frontend-проекты не создаются |
+| V1-INF-02 | P0 | Подготовить Dockerfile и Docker Compose | Одной командой запускаются необходимые сервисы, Keycloak и PostgreSQL с прикладными БД V1 |
 | V1-INF-03 | P0 | Настроить конфигурацию подключений и секретов | Строки подключения и тестовые секреты задаются через конфигурацию окружения, а не хранятся в исходном коде |
 | V1-INF-04 | P0 | Подключить Swagger/OpenAPI к backend API | Все endpoint'ы первой версии доступны для ручной проверки запросами |
 
@@ -951,8 +984,8 @@ flowchart LR
 
 | ID | Приоритет | Задача | Критерий готовности |
 |---|---|---|---|
-| V1-ID-01 | P0 | Реализовать минимальную регистрацию/вход и выдачу JWT | Можно получить токен тестового продавца и тестового покупателя |
-| V1-CAT-01 | P0 | Создать минимальную модель Item и миграцию Catalog DB | Сохраняются `id`, `seller_id`, `name`, `description`, `price`, `city_id`, `category_id`, `status`, `created_at` |
+| V1-ID-01 | P0 | Настроить Keycloak: realm, client, роли и тестовые учётные записи | Тестовый продавец и покупатель проходят вход через Keycloak и получают JWT для вызовов API |
+| V1-CAT-01 | P0 | Создать минимальную модель Item и миграцию Catalog DB | Сохраняются `id`, `seller_id`, `name`, `description`, `price`, `currency`, `price_version`, `category_id`, `warehouse_id`, `status`, `created_at`; отдельного `city_id` в `items` нет |
 | V1-CAT-02 | P0 | Реализовать создание вещи продавцом | `POST /api/catalog/items` создаёт вещь от имени продавца из JWT |
 | V1-CAT-03 | P0 | Реализовать получение списка и карточки вещей | `GET /api/catalog/items` и `GET /api/catalog/items/{itemId}` возвращают созданные данные |
 | V1-CAT-04 | P0 | Брать `seller_id` только из проверенного JWT | Клиент не может создать карточку от имени другого продавца, передав чужой `seller_id` в теле запроса |
@@ -1004,7 +1037,7 @@ flowchart LR
 
 1. Минимальный набор backend-сервисов запускается через Docker Compose.
 2. Для ручной проверки API доступна спецификация Swagger/OpenAPI.
-3. Тестовый продавец может получить JWT и создать карточку вещи через HTTP-запрос.
+3. Тестовый продавец проходит вход через Keycloak, получает JWT и создаёт карточку вещи через HTTP-запрос.
 4. Покупатель может получить список вещей и карточку конкретной вещи через HTTP-запрос.
 5. Данные карточки и доступности хранятся в Catalog Service; отдельного StockService нет.
 6. Заказ создаётся напрямую по `itemId`, без Basket Service и корзины.
@@ -1022,7 +1055,7 @@ flowchart LR
 
 # 11. Итог
 
-Для маркетплейса личных вещей предлагается микросервисная архитектура из API Gateway, Identity, Catalog, Basket, Order и Payment. Управление доступностью и резервами входит в Catalog Service.
+Для маркетплейса личных вещей предлагается микросервисная архитектура из API Gateway, Keycloak, Identity/Profile, Catalog, Basket, Order и Payment; Auction Service и `auction_db` относятся к целевой архитектуре, не V1. Управление доступностью и резервами входит в Catalog Service.
 
 Главное отличие от магазина массовых товаров — **карточка соответствует конкретной физической вещи**. Catalog Service управляет состоянием каждой вещи: `Available`, `Reserved`, `Sold`, `Returned`. Возвращённая вещь снимается с публикации и не появляется в каталоге повторно; для новой продажи продавец создаёт новое объявление. Это предотвращает двойную продажу без отдельного складского микросервиса и физической складской логистики.
 
